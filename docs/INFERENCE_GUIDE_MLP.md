@@ -47,11 +47,18 @@ sign and call as `knee_hd`; only the files change:
 | `knee_ex_hd_s2.pt` | `…_exqc_hd_e100_s2.pt` | 20 | 0.080 |
 | `knee_ex_hd_s3.pt` | `…_exqc_hd_e100_s3.pt` | 19 | 0.081 |
 
-The validation losses are on other labels than `knee_hd`'s (0.179 / 0.204 / 0.197) and cannot be compared with them.
-s1, s2 and s3 are three training runs of the same model: identical data, split and settings (the same people and
-trials as the `knee_hd` run with the same number), different random starting weights and batch order
-(`--init-seed 1/2/3`). They agree far more closely than `knee_hd`'s (right-stance means within ~0.25 BW of each other on
-the optimizer exports, against up to ~0.7 BW), but still **average the three** (below) rather than picking one.
+s1, s2 and s3 are three training runs of the same model with the same settings and training pool. The run number sets
+the random starting weights and batch order and also picks which 17 of the 81 training people are held out for
+validation and early stopping (the three validation sets share only 3–6 people), so each run learned from a slightly
+different 64 people. Run N uses the same people and trials as the `knee_hd` run with the same number. The validation
+losses are therefore on different people for each run, and on other labels than `knee_hd`'s (0.179 / 0.204 / 0.197):
+they rank neither the runs nor the two sets.
+
+No run is best everywhere: s2 is closest to the labels on held-out walking and on the optimizer exports, s3 closest to
+the implants, s1 in between with the most gait-modification directions right; the gaps (about 0.05–0.1 BW) are about
+what these small test sets can resolve. The runs agree far more closely than `knee_hd`'s (right-stance means within
+~0.25 BW of each other on the optimizer exports, against up to ~0.7 BW). **Average the three** (below) rather than
+picking one: the average is never the worst of the four on any of these tests.
 
 | | `…_fpopt_w20_fmW0p5_e100.pt` (old) | `knee_hd_s{1,2,3}.pt` | `knee_ex_hd_s{1,2,3}.pt` |
 |---|---|---|---|
