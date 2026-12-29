@@ -16,7 +16,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
-from train_mlp import (INPUT_SETS, DEFAULT_LABEL_SUBDIR, SOJR_LABEL_SUBDIR, _build_com_features,  # noqa: E402
+from train_mlp import (INPUT_SETS, DEFAULT_LABEL_SUBDIR, SOJR_LABEL_SUBDIR, EXACT_HD_SET,  # noqa: E402
+                       EXACT_LABEL_SUBDIR, _build_com_features,
                        _common_time_grid, _find_trials, _label_config, _scan_dirs, label_subdir_of)
 from train_cnn import load_subject  # noqa: E402
 import evaluate_fmedial as ev  # noqa: E402
@@ -105,9 +106,26 @@ def test_inference_module_loads_a_sojr_checkpoint(tmp_path):
 
 
 def test_every_other_set_reads_the_stored_labels():
+    """SO+JR sets (*_sojr, *_sojrqc and their *_hd) read jcf_output_sojr/, the exact-SO set jcf_output_exact_sojr/,
+    every other set (the no-muscle *_jrqc_hd set included) the stored jcf_output/."""
     for name, cfg in INPUT_SETS.items():
-        if not name.endswith(("_sojr", "_sojrqc")):
+        if name.endswith(("_sojr", "_sojrqc", "_sojrqc_hd")):
+            assert label_subdir_of(cfg) == SOJR_LABEL_SUBDIR, name
+        elif name == EXACT_HD_SET:
+            assert label_subdir_of(cfg) == EXACT_LABEL_SUBDIR == "jcf_output_exact_sojr", name
+        else:
             assert "label_subdir" not in cfg and label_subdir_of(cfg) == DEFAULT_LABEL_SUBDIR == "jcf_output", name
+
+
+def test_exact_set_is_the_sojrqc_hd_set_on_the_exact_labels():
+    """Same inputs, sign, heading removal and mask rule as the fpopt *_sojrqc_hd set; labels and mask from
+    jcf_output_exact_sojr/ (analysis/thesis/so_exact_batch.py)."""
+    from train_mlp import label_mask_path
+    base = INPUT_SETS[FPOPT_T100 + "_sojrqc_hd"]
+    ex = INPUT_SETS[EXACT_HD_SET]
+    assert {k: v for k, v in ex.items() if k not in ("label_subdir", "desc")} == \
+        {k: v for k, v in base.items() if k not in ("label_subdir", "desc")}
+    assert label_mask_path("T", ex) == os.path.join("T", "jcf_output_exact_sojr", "label_mask.npz")
 
 
 def test_label_config_is_plain_and_complete():
@@ -115,7 +133,8 @@ def test_label_config_is_plain_and_complete():
     c = _label_config(FPOPT_T100 + "_sojr", 8.0, 0.2, True, 0.25, 0.3)
     assert c == dict(label_subdir="jcf_output_sojr", max_peak_bw=8.0, max_moment_bwh=0.2, flat_filter=True,
                      flat_cv=0.25, flat_dr=0.3, flat_label_subdir="jcf_output_sojr", nonfinite_rejected=True,
-                     allow_partial_labels=False, label_mask=None, label_mask_key=None, label_mask_tol=None)
+                     allow_partial_labels=False, label_mask=None, label_mask_subdir=None, label_mask_key=None,
+                     label_mask_tol=None)
     assert provenance.plain(c) == c                       # loads with torch.load(weights_only=True)
     off = _label_config(LEGACY, 6.0, 0.15, False, 0.25, 0.3)
     assert off["label_subdir"] == "jcf_output" and off["flat_filter"] is False and off["flat_cv"] is None

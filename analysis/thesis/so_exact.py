@@ -8,11 +8,13 @@ plantarflexor co-activation and saturation that the SO label rules reject. Tight
 (Ipopt "Restoration failed"). This solves the same per-frame problem exactly (as so_label_qc.resolve_so_frame):
 
     min sum a_i^2 + sum u_k^2   s.t.  a_i in [0.01, 1],
-    sum_i (a_i C_i + P_i) r_ij + sum_k u_k F_k [k acts on j] = tau_j   for every unconstrained hip, knee, ankle, lumbar j
+    sum_i a_i C_i r_ij + sum_k u_k F_k [k acts on j] = tau_j   for every unconstrained hip, knee, ankle, lumbar j
 
-with C_i the rigid-tendon active force at full activation (IK low-passed like the AnalyzeTool), r_ij the moment arms,
-F_k the coordinate actuators' optimal forces, and tau_j and the passive forces P_i taken from OpenSim's stored solution
-(so the stored solution is feasible and the targets are OpenSim's inverse dynamics). SLSQP from the stored solution and
+with C_i OpenSim's own muscle capacity at that frame, recovered from the stored solution as C_i = f_i / a_i (OpenSim's SO
+force file is exactly a_i C_i with a rigid tendon and no passive term; checked to 1e-6 N against the AnalyzeTool states,
+Dec 2026 review), r_ij the moment arms (IK low-passed like the AnalyzeTool and interpolated at the SO time), F_k the
+coordinate actuators' optimal forces, and tau_j taken from OpenSim's stored solution (so the stored solution is feasible
+and the targets are OpenSim's inverse dynamics). SLSQP from the stored solution and
 from the previous frame's optimum, the better kept. Pelvis and upper-body actuators keep their stored values; frames
 that do not solve keep the stored solution (counted in problem.json; "not converged" counts frames where SLSQP ended at a
 feasible point no worse than the stored one without reporting convergence, typically reserve-dominated frames where the
@@ -44,6 +46,11 @@ from analysis.thesis.gc_knee_jr import jr_only_setup, read_sto  # noqa: E402
 
 SO_FORCE_OUT = "FullDuration_StaticOptimization_force.sto"
 SO_ACT_OUT = "FullDuration_StaticOptimization_activation.sto"
+VERSION = 2           # problem.json "version": 2 = capacity C_i = f/a from the stored solution, no passive term, q at the
+                      # SO time, same-leg moment arms (Dec 2026 review); 1 (no field) = capacity recomputed from the IK
+                      # (off by up to ~7 %, written forces up to ~0.2 BW knee F_y off the optimum on single frames)
+LOG_LEVEL = "error"   # OpenSim log level; so_exact_batch.py sets "critical" (hides the harmless assembly-tolerance
+                      # messages: "Unable to achieve required assembly error tolerance", ~1e-8 vs 1e-10)
 
 
 def lowpass_hz(setup_xml):
@@ -51,13 +58,24 @@ def lowpass_hz(setup_xml):
     return float(m.group(1)) if m else -1.0
 
 
-def frame_geometry(folder, times, model_file=None, cutoff=6.0):
+def frame_geometry(folder, times, model_file=None, cutoff=6.0, sparse=True):
     """Per time: moment arms (muscles x coordinates) and rigid-tendon active fiber force at full activation, from
     ik_results.mot low-passed at cutoff Hz (4th-order Butterworth, zero lag; none if cutoff <= 0). Returns (muscles,
-    coordinates, {actuator: (coordinate, optimal force)}, [(R, cap)] in the order of times)."""
+    coordinates, {actuator: (coordinate, optimal force)}, [(R, cap)] in the order of times).
+
+    The coordinates are interpolated at each requested time (not the nearest IK sample: the SO grid can sit half a
+    sample off it). cap is only a fallback for solve(), which takes OpenSim's capacity from the stored solution.
+
+    sparse: skip the muscle-coordinate pairs that are structurally zero (about 2x faster): every pair of a muscle and a
+    coordinate of the same leg (name suffix _r / _l) is computed on every frame, as is every other pair (other leg,
+    lumbar) that is non-zero at any of five times spread over the trial, where the full matrix is computed. Same-leg
+    pairs are never skipped because some are only intermittently non-zero (gastrocnemius about the hip, up to 2e-4 m:
+    wrapping artefacts that OpenSim's SO also uses). A muscle's path does not depend on a coordinate of the other leg or
+    of the lumbar joint in the Rajagopal model, so those entries are exactly 0 (checked against sparse=False on every
+    frame, Dec 2026)."""
     import opensim as osm
     from scipy.signal import butter, filtfilt
-    osm.Logger.setLevelString("error")
+    osm.Logger.setLevelString(LOG_LEVEL)
     model = osm.Model(model_file or os.path.join(folder, "jcf_output", "_model_with_reserves.osim"))
     ms = model.getMuscles()
     for k in range(ms.getSize()):
@@ -82,17 +100,37 @@ def frame_geometry(folder, times, model_file=None, cutoff=6.0):
         ca = osm.CoordinateActuator.safeDownCast(fs.get(k))
         if ca is not None:
             opt[ca.getName()] = (ca.get_coordinate(), float(ca.getOptimalForce()))
+    def pose(time, st):
+        for c in Q:
+            cs.get(c).setValue(st, float(np.interp(time, t, Q[c])), False)
+            cs.get(c).setSpeedValue(st, float(np.interp(time, t, U[c])))
+        model.assemble(st)
+        for m in mus:
+            ms.get(m).setActivation(st, 1.0)
+        model.realizeVelocity(st)
+
+    times = np.asarray(times, dtype=float)
+    pairs = [(a, b) for a in range(len(mus)) for b in range(len(dofs))]
+    if sparse and len(times):
+        side = lambda name: name[-2:] if name[-2:] in ("_r", "_l") else None   # noqa: E731
+        keep = {(a, b) for a, m in enumerate(mus) for b, c in enumerate(dofs) if side(m) and side(m) == side(c)}
+        # where the model does not assemble exactly (some Han models), the assembled pose depends on the poses
+        # assembled before it, so the main pass below must start from a fresh system with or without this probe
+        # (sparse and full then give the same R)
+        probe = osm.State(state)
+        for i in sorted({int(round(f * (len(times) - 1))) for f in (0.0, 0.25, 0.5, 0.75, 1.0)}):
+            pose(times[i], probe)
+            for a, b in pairs:
+                if (a, b) not in keep and abs(ms.get(mus[a]).computeMomentArm(probe, cs.get(dofs[b]))) > 1e-9:
+                    keep.add((a, b))
+        pairs = sorted(keep)
+        state = model.initSystem()   # fresh system: the assembler keeps its own warm start, which the probe moved
     geo = []
     for time in times:
-        i = int(np.argmin(np.abs(t - time)))
-        for c in Q:
-            cs.get(c).setValue(state, float(Q[c][i]), False)
-            cs.get(c).setSpeedValue(state, float(U[c][i]))
-        model.assemble(state)
-        for m in mus:
-            ms.get(m).setActivation(state, 1.0)
-        model.realizeVelocity(state)
-        R = np.array([[ms.get(m).computeMomentArm(state, cs.get(c)) for c in dofs] for m in mus])
+        pose(time, state)
+        R = np.zeros((len(mus), len(dofs)))
+        for a, b in pairs:
+            R[a, b] = ms.get(mus[a]).computeMomentArm(state, cs.get(dofs[b]))
         cap = np.array([ms.get(m).calcInextensibleTendonActiveFiberForce(state, 1.0) for m in mus])
         geo.append((R, cap))
     return mus, dofs, opt, geo
@@ -113,9 +151,12 @@ def solve(so, act, mus, dofs, opt, geo):
         f_so = so.loc[j, mus].to_numpy(float)
         a_so = act.loc[j, mus].to_numpy(float)
         u_so = so.loc[j, names].to_numpy(float) / fopt
-        passive = f_so - a_so * cap
+        # OpenSim's capacity at this frame: its force file is a * C exactly (activations >= 0.01); the geometry's cap,
+        # rebuilt from the IK with a different filter, is only the fallback for a zero activation
+        ok = np.abs(a_so) > 1e-6
+        cap = np.where(ok, f_so / np.where(ok, a_so, 1.0), cap)
         A = np.hstack([R.T * cap[None, :], B])
-        rhs = R.T @ f_so + B @ u_so - R.T @ passive
+        rhs = R.T @ f_so + B @ u_so
         x0 = np.r_[a_so, u_so]
         best = None
         for start in (x0, x_prev):
@@ -137,7 +178,7 @@ def solve(so, act, mus, dofs, opt, geo):
         summ.append(dict(time=t, cost_so=float(x0 @ x0), cost_opt=float(x @ x), solved=best is not None,
                          converged=bool(best is not None and best.success)))
         a_rows.append(dict(time=t, **dict(zip(mus, a)), **dict(zip(names, u))))
-        f_rows.append(dict(time=t, **dict(zip(mus, a * cap + passive)), **dict(zip(names, u * fopt))))
+        f_rows.append(dict(time=t, **dict(zip(mus, a * cap)), **dict(zip(names, u * fopt))))
     return pd.DataFrame(summ), pd.DataFrame(a_rows), pd.DataFrame(f_rows), acts
 
 
@@ -158,8 +199,12 @@ def write_like(src, values, dst):
 
 
 def view(tmp, folder, so_dir, jr_dir):
-    """A folder laid out like a labelled trial (jcf_output/, sojr/) whose SO and JR files are so_dir and jr_dir."""
-    d = os.path.join(tmp, os.path.basename(os.path.normpath(folder)))
+    """A folder laid out like a labelled trial (jcf_output/, sojr/) whose SO and JR files are so_dir and jr_dir. It keeps
+    the trial's <split>/<activity>/<trial> layout, which so_label_qc._split_activity reads (static trials are exempt
+    from the fixed-COP rule)."""
+    p = os.path.normpath(folder)
+    d = os.path.join(tmp, os.path.basename(os.path.dirname(os.path.dirname(p))), os.path.basename(os.path.dirname(p)),
+                     os.path.basename(p))
     os.makedirs(d)
     for name, target in (("metadata.json", "metadata.json"), ("grf_data.mot", "grf_data.mot"),
                          ("ik_results.mot", "ik_results.mot"), ("jcf_output", so_dir), ("sojr", jr_dir)):
@@ -191,7 +236,7 @@ def build(folder, source="jcf_output", out="jcf_output_exact", capsule=0.0, geom
     write_like(q.results_file(src, ".", q.SO_ACT), a, os.path.join(od, SO_ACT_OUT))
     summ.to_csv(os.path.join(od, "per_frame.csv.gz"), index=False)
     ratio = summ.cost_so / summ.cost_opt
-    json.dump(dict(source=source, capsule_n_m=capsule, muscles=mus, coordinates=dofs,
+    json.dump(dict(version=VERSION, source=source, capsule_n_m=capsule, muscles=mus, coordinates=dofs,
                    actuators=[(n, fo) for n, _, fo in acts], frames=len(summ),
                    unsolved_frames=int((~summ.solved).sum()), unsolved_times=summ.time[~summ.solved].round(4).tolist(),
                    not_converged_frames=int((summ.solved & ~summ.converged).sum()),
@@ -199,7 +244,7 @@ def build(folder, source="jcf_output", out="jcf_output_exact", capsule=0.0, geom
               open(os.path.join(od, "problem.json"), "w"), indent=1)
     xml = os.path.join(jd, "_jr_setup.xml")
     jr_only_setup(setup, fpath, jd).write(xml, encoding="UTF-8", xml_declaration=True)
-    osm.Logger.setLevelString("error")
+    osm.Logger.setLevelString(LOG_LEVEL)
     osm.AnalyzeTool(xml).run()
     with tempfile.TemporaryDirectory() as tmp:
         d = view(tmp, folder, out, out + "_sojr")

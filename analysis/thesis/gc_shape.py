@@ -37,7 +37,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
-from analysis.thesis.grand_challenge import OSIM_SOURCES, PEAK_WINDOWS, SUBJECTS, fmed_of  # noqa: E402
+from analysis.thesis.grand_challenge import EXACT_SOURCE, OSIM_SOURCES, PEAK_WINDOWS, SUBJECTS, fmed_of  # noqa: E402
+
+# every OpenSim label source a run can hold, the opt-in exact-SO source (grand_challenge.py --with-exact) included;
+# each list below is filtered by the columns present, so a run without it is unchanged
+OSIM_ALL = {**OSIM_SOURCES, EXACT_SOURCE[0]: EXACT_SOURCE[1]}
 
 GC_OUT = os.path.join(REPO, "results", "thesis", "gc")
 FRAME_COLS = {"subject", "folder", "gc_key", "trial", "gait", "k", "t_seg", "row", "gc_time", "H", "mass", "meas_med",
@@ -47,8 +51,8 @@ FRAME_COLS = {"subject", "folder", "gc_key", "trial", "gait", "k", "t_seg", "row
 def frame_sources(fr):
     """Sources in a frames table, in display order: OpenSim labels, surrogates, then StatOp."""
     fy = [c[3:] for c in fr.columns if c.startswith("fy_")]
-    osim = [s for s in OSIM_SOURCES if s in fy and fr[f"fy_{s}"].notna().any()]
-    sur = [s for s in fy if s not in OSIM_SOURCES and fr[f"fy_{s}"].notna().any()]
+    osim = [s for s in OSIM_ALL if s in fy and fr[f"fy_{s}"].notna().any()]
+    sur = [s for s in fy if s not in OSIM_ALL and fr[f"fy_{s}"].notna().any()]
     return osim + sur + (["statop"] if "fmed_statop" in fr and fr["fmed_statop"].notna().any() else [])
 
 
@@ -205,12 +209,13 @@ def make_figure(path, ens, sources, title_note=""):
     import matplotlib.pyplot as plt
     # same entity colours as grand_challenge.make_figures (validated categorical slots 1-3, 7); measured = ink
     pal = ["#eb6834", "#1baf7a", "#e87ba4", "#eda100"]
-    sur = [s for s in sources if s not in OSIM_SOURCES and s != "statop"]
-    color = {"osim_sojr": "#2a78d6", "osim_state": "#86b6ef", "statop": "#6250d6", "meas": "#0b0b0b"}
+    sur = [s for s in sources if s not in OSIM_ALL and s != "statop"]
+    color = {"osim_sojr": "#2a78d6", "osim_state": "#86b6ef", "osim_exact": "#0d4a8f", "statop": "#6250d6",
+             "meas": "#0b0b0b"}
     color.update({s: pal[i % len(pal)] for i, s in enumerate(sur)})
     dash = {"osim_state": (0, (4, 2)), "statop": (0, (1, 1.5))}
-    name = {k: v[1] for k, v in OSIM_SOURCES.items()}
-    name.update({"osim_sojr": "OpenSim SO+JR", "osim_state": "OpenSim stored labels",
+    name = {k: v[1] for k, v in OSIM_ALL.items()}
+    name.update({"osim_sojr": "OpenSim SO+JR", "osim_state": "OpenSim stored labels", "osim_exact": "OpenSim exact SO+JR",
                  "statop": "SO+JR (Kaneda et al.)", "meas": "measured (implant)"})
     name.update({s: f"surrogate {s}" for s in sur})
     plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False,

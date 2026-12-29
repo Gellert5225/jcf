@@ -308,6 +308,8 @@ class JCFPostureSurrogate:
         "qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_sojrqc_hd",
         # heading-free, trained on the JointReaction labels without muscle forces (jcf_output/), same QC frames
         "qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_jrqc_hd",
+        # heading-free, trained on exact static optimization + joint reaction labels (jcf_output_exact_sojr/), its QC mask
+        "qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_exqc_hd",
     )
     LEGACY_MX_MEDIAL_SIGN = 1.0   # checkpoints without "mx_medial_sign" (all before Nov 2026)
 

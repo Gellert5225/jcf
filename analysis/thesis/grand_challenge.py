@@ -142,7 +142,11 @@ MX_README = {
     "pipeline": "**M_x convention `pipeline` (+mx right, -mx left, the training code's sign). It is inverted "
                 "(`analysis/thesis/knee_mx_sign.py`); this run only reproduces the old numbers.**",
 }
-RESERVED_LABELS = set(OSIM_SOURCES) | {"osim", "statop", "statop_own_windows", "meas"}
+# Opt-in source (--with-exact, Dec 2026): JR applying the exact SO optimum (analysis/thesis/so_exact_batch.py). Opt-in
+# because every source a subject has restricts the `common` frame subset (common_mask), so adding it by default would
+# change the published paper_gc_* numbers when they are rerun.
+EXACT_SOURCE = ("osim_exact", ("jcf_output_exact_sojr", "OpenSim exact SO + JR"))
+RESERVED_LABELS = set(OSIM_SOURCES) | {EXACT_SOURCE[0], "osim", "statop", "statop_own_windows", "meas"}
 PEAK_WINDOWS = (("early", 5.0, 45.0), ("late", 55.0, 95.0))     # % of stance searched for the two peaks
 
 
@@ -1239,7 +1243,7 @@ def make_figures(out, fr, st, sources, labels, phi, d_mm):
     # fixed colour per entity (validated categorical slots 1-3, slot 7 for the published baseline); measured = ink.
     # The stored (state-derived) OpenSim labels share the OpenSim blue at a lighter step and are dashed.
     pal = ["#eb6834", "#1baf7a", "#e87ba4", "#eda100"]
-    color = {"osim_sojr": "#2a78d6", "osim_state": "#86b6ef", "statop": "#6250d6"}
+    color = {"osim_sojr": "#2a78d6", "osim_state": "#86b6ef", "osim_exact": "#0d4a8f", "statop": "#6250d6"}
     color.update({lab: pal[i % len(pal)] for i, lab in enumerate(labels)})
     dash = {"osim_state": (0, (4, 2))}
     name = {k: v[1] for k, v in OSIM_SOURCES.items()}
@@ -1613,11 +1617,16 @@ def main(argv=None):
     ap.add_argument("--lag-sweep-ms", type=float, default=100.0, help="0 disables the lag sweep")
     ap.add_argument("--lag-step-ms", type=float, default=10.0)
     ap.add_argument("--no-statop", action="store_true")
+    ap.add_argument("--with-exact", action="store_true",
+                    help=f"add the {EXACT_SOURCE[0]} label source (<segment>/{EXACT_SOURCE[1][0]}/, "
+                         "analysis/thesis/so_exact_batch.py); it also restricts the `common` subset")
     ap.add_argument("--max-segments", type=int, default=None, help="cap segments per subject (smoke tests)")
     ap.add_argument("--gc-root", default=GC_ROOT)
     ap.add_argument("--out-root", default=OUT_ROOT)
     ap.add_argument("--name", default=None)
     args = ap.parse_args(argv)
+    if args.with_exact:
+        OSIM_SOURCES[EXACT_SOURCE[0]] = EXACT_SOURCE[1]
     if args.build_maps:
         build_maps(args.out_root, args.gc_root)
         return

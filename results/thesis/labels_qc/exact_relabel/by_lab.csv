@@ -1,0 +1,13 @@
+split,lab,folders,relabelled,failed,frames,unsolved_frames,so_nonoptimal_pct,kept_stance_old,kept_stance_new
+testing,carter,33,33,0,60550,0,41.1528,0.0593,0.1268
+testing,falisse,5,5,0,366,0,42.3497,0.5477,0.8844
+testing,fregly,43,43,0,2253,0,9.1877,0.6982,0.7280
+testing,han,10,10,0,3500,0,32.6571,0.7048,0.8376
+testing,moore,566,566,0,109986,19,21.6811,0.5221,0.6623
+testing,tiziana,19,19,0,1191,0,26.1965,0.0000,0.0000
+training,carter,1200,1200,0,2215680,0,36.8310,0.0296,0.0500
+training,falisse,26,26,0,2140,0,32.0561,0.3750,0.5294
+training,fregly,98,98,0,10136,0,16.9791,0.7456,0.7837
+training,han,253,253,0,192658,0,40.0570,0.4181,0.6128
+training,moore,6222,6222,0,1052207,125,43.8848,0.4367,0.6976
+training,tiziana,543,543,0,29173,0,43.3003,0.0768,0.1176

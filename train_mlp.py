@@ -386,6 +386,23 @@ INPUT_SETS[NO_MUSCLE_HD_SET] = dict(
       f"{SOJR_LABEL_SUBDIR}/{LABEL_MASK_FILE}, heading removed per sample")
 
 
+# Exact static optimization labels (Dec 2026): OpenSim's SO (Ipopt) stops short of its optimum on most frames (stored
+# cost > 1.1x the exact optimum), with ankle co-activation and a saturated gastrocnemius that the QC rules reject; the
+# rejected frames sit in late stance (analysis/thesis/qc_stance_phase.py: 18-32 % of the time at 50-90 % of stance kept
+# vs 50-79 % at 10-40 %), so the *_sojrqc_hd models saw late stance mostly through its low-load frames.
+# analysis/thesis/so_exact_batch.py re-solves every frame to the exact optimum of the same problem (min sum a^2 + sum
+# u^2, OpenSim's inverse dynamics as targets), runs JointReaction with those forces and writes the same QC mask:
+# <trial>/jcf_output_exact_sojr/. "*_exqc_hd" = the fpopt *_sojrqc_hd set on those labels and that mask. Train with
+# --flat-labels jcf_output_sojr to keep the *_sojrqc_hd runs' trial set and person split.
+EXACT_LABEL_SUBDIR = "jcf_output_exact_sojr"
+EXACT_HD_SET = "qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_exqc_hd"
+INPUT_SETS[EXACT_HD_SET] = dict(
+    INPUT_SETS["qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_sojrqc_hd"], label_subdir=EXACT_LABEL_SUBDIR,
+    desc=INPUT_SETS["qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100"]["desc"]
+    + f", exact-SO + JR labels ({EXACT_LABEL_SUBDIR}/), physical M_x sign, QC frame mask "
+      f"({EXACT_LABEL_SUBDIR}/{LABEL_MASK_FILE}: {LABEL_MASK_KEY}), heading removed per sample")
+
+
 def fmedial_term(fy, mx, height_m, mx_sign, alpha=0.5, d_m=0.045):
     """F_medial = alpha*|F_y| + mx_sign*M_x*H/d_m (BW) from F_y (BW) and the raw right-knee M_x (BW*H); torch tensors
     or numpy arrays. The F_medial loss term of train() and inference_posture_surrogate's f_medial."""

@@ -19,3 +19,6 @@ thesis_paper/*.synctex.gz
 # per-frame data derived from downloaded datasets (licence/use agreements): keep local
 results/thesis/gc/**/frames.csv.gz
 results/thesis/twente/**/frames/
+results/fmedial_eval/**/frames.csv.gz
+results/thesis/exports/ood/**/frames.csv.gz
+results/thesis/exact_retrain/verification/

@@ -162,6 +162,19 @@ def frame_block(gt, pred, H, stance, phi, d_mm):
         fjcf_g=fj_g, fjcf_p=fj_p, stance=np.asarray(stance, dtype=bool), H=np.full(len(fy_g), H))
 
 
+def stance_pct(stance, fs=None, min_s=0.3, max_s=1.6):
+    """Percent of right stance (0-100, frame centres) for the frames of complete stance runs: runs that do not touch the
+    first or last frame and last min_s..max_s seconds (frames when fs is unknown: 30..160); NaN elsewhere."""
+    st = np.asarray(stance, dtype=bool)
+    pct = np.full(len(st), np.nan)
+    e = np.flatnonzero(np.diff(np.r_[0, st.astype(int), 0]))
+    lo, hi = (min_s * fs, max_s * fs) if fs else (30, 160)
+    for a, b in zip(e[::2], e[1::2]):
+        if a > 0 and b < len(st) and lo <= b - a <= hi:
+            pct[a:b] = 100.0 * (np.arange(a, b) - a + 0.5) / (b - a)
+    return pct
+
+
 def block_metrics(b, mask):
     """All metrics for the frames in mask."""
     out = {}
@@ -422,6 +435,9 @@ def main(argv=None):
                          "stored jcf_output/ labels (default: stop)")
     ap.add_argument("--max-trials", type=int, default=None, help="cap trials per activity (smoke tests)")
     ap.add_argument("--plots", action="store_true", help="one F_medial time-series plot per person")
+    ap.add_argument("--frames-out", action="store_true",
+                    help="also write frames.csv.gz: every scored frame with its percent of right stance (complete stance "
+                         "runs of the trial, before the label mask), the label and each model's F_y, M_x and F_medial")
     ap.add_argument("--name", default=None, help="results/fmedial_eval/<name> (default: timestamp)")
     ap.add_argument("--out-root", default=os.path.join(REPO, "results", "fmedial_eval"))
     args = ap.parse_args(argv)
@@ -450,6 +466,13 @@ def main(argv=None):
     out_dir = os.path.join(args.out_root, args.name or datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
 
     label_subdir = resolve_label_subdir([m[3]["label_subdir"] for m in models], args.label_subdir)
+    if args.label_mask and args.label_mask_subdir == MASK_SUBDIR_DEFAULT and label_subdir not in (
+            MASK_SUBDIR_DEFAULT, LABEL_FILE_DEFAULT_SUBDIR):
+        # e.g. --label-subdir jcf_output_exact_sojr scores those labels on the frames of jcf_output_sojr's mask unless
+        # --label-mask-subdir jcf_output_exact_sojr is given (the two masks share the time grid, so nothing else warns)
+        print(f"WARNING: --label-mask reads {MASK_SUBDIR_DEFAULT}/label_mask.npz while the labels come from "
+              f"{label_subdir}/; pass --label-mask-subdir {label_subdir} to score on that label set's own QC frames",
+              flush=True)
     no_labels = []
     dirs = trial_dirs(args, label_subdir, skipped=no_labels)
     if no_labels:
@@ -505,6 +528,7 @@ def main(argv=None):
     raw = {n: [] for n in model_names}          # (gt, pred, H, stance, meta) for the sweep
     trial_rows, sign_rows = [], []
     plot_first = {}
+    frame_dump = []                             # --frames-out: per-trial DataFrames
 
     for i, (act, d) in enumerate(dirs):
         meta = dict(activity=act, lab=lab_of(d), person=person_id(d), trial=os.path.basename(d))
@@ -540,6 +564,7 @@ def main(argv=None):
         if stance is None:
             rejected.append(dict(meta, reason="could not align ground-force channels for the stance gate"))
             continue
+        pct = stance_pct(stance, (fmeta or {}).get("fs")) if args.frames_out else None
         if args.label_mask:             # predictions were made on full windows; score the QC-passing frames only
             keep = np.asarray(fmeta["label_keep"], dtype=bool)
             n_mask_total += T
@@ -549,6 +574,7 @@ def main(argv=None):
                 continue
             gt, stance, T = gt[keep], np.asarray(stance, bool)[keep], int(keep.sum())
             preds = {n: p[keep] for n, p in preds.items()}
+            pct = pct[keep] if pct is not None else None
             fmeta = dict(fmeta, t=np.asarray(fmeta["t"])[keep]) if fmeta.get("t") is not None else fmeta
         # one M_x convention for the label and every raw model output (column 3 becomes the medial-positive moment)
         gt = to_convention(gt, args.mx_convention)
@@ -575,6 +601,17 @@ def main(argv=None):
                 if subset == "stance":
                     row.update(peak_metrics(b))
                 trial_rows.append(row)
+        if args.frames_out:
+            b0 = blocks[model_names[0]][-1]
+            df_ = pd.DataFrame(dict(**{k: np.full(T, v, dtype=object) for k, v in meta.items()},
+                                    t=np.asarray(fmeta["t"]) if fmeta and fmeta.get("t") is not None and
+                                    len(fmeta["t"]) == T else np.full(T, np.nan),
+                                    stance=np.asarray(stance, bool), pct=pct, H=H,
+                                    fy_label=b0["fy_g"], mx_label=b0["mx_g"], fmed_label=b0["fmed_g"]))
+            for n in model_names:
+                bn = blocks[n][-1]
+                df_[f"fy_{n}"], df_[f"mx_{n}"], df_[f"fmed_{n}"] = bn["fy_p"], bn["mx_p"], bn["fmed_p"]
+            frame_dump.append(df_)
         if args.plots and (act, meta["person"]) not in plot_first:
             plot_first[(act, meta["person"])] = (d, gt, preds, H, stance, act, (fmeta or {}).get("fs"),
                                                  (fmeta or {}).get("t"))
@@ -653,6 +690,9 @@ def main(argv=None):
     pd.DataFrame(trial_rows).to_csv(os.path.join(out_dir, "trials.csv"), index=False)
     pd.DataFrame(person_rows).to_csv(os.path.join(out_dir, "persons.csv"), index=False)
     summ = pd.DataFrame(summ_rows); summ.to_csv(os.path.join(out_dir, "summary.csv"), index=False)
+    if args.frames_out and frame_dump:
+        pd.concat(frame_dump, ignore_index=True).to_csv(os.path.join(out_dir, "frames.csv.gz"), index=False,
+                                                        float_format="%.5g")
     pd.DataFrame(sweep_rows).to_csv(os.path.join(out_dir, "sweep.csv"), index=False)
     rej = pd.DataFrame(rejected, columns=["activity", "lab", "person", "trial", "reason"]); rej.to_csv(os.path.join(out_dir, "rejected.csv"), index=False)
     signs = pd.DataFrame(sign_rows)

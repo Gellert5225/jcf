@@ -242,7 +242,7 @@ def main(argv=None):
         raise SystemExit(f"--seeds {missing} not in the run's labels {labels}")
     fr = add_ensemble(fr, args.seeds, args.ensemble_name)
     fr, seg_info = add_keep(fr)
-    osim = [s for s in ("osim_state", "osim_sojr") if f"fy_{s}" in fr and fr[f"fy_{s}"].notna().any()]
+    osim = [s for s in ("osim_state", "osim_sojr", "osim_exact") if f"fy_{s}" in fr and fr[f"fy_{s}"].notna().any()]
     cut = max(labels.index(s) for s in args.seeds) + 1          # the ensemble right after the last seed
     models = labels[:cut] + [args.ensemble_name] + labels[cut:]
     sources = osim + models + (["statop"] if "fmed_statop" in fr else [])
