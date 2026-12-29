@@ -4,7 +4,7 @@ This is the model for the **posture / gait optimizer**: it needs no ground-react
 joint angles, the geometric pose of the COM and feet relative to the pelvis, and (new) binary
 foot-contact flags. For the streaming BiCNN that consumes measured GRF, see `INFERENCE_GUIDE.md`.
 
-## Start here: the heading-free checkpoints (Nov 15 2026)
+## Start here: the exact-label checkpoints (Dec 2026)
 
 Every checkpoint before November 2026, including the one behind the ISRR 2026 optimization results and
 `…_fpopt_w20_fmW0p5_e100.pt`, has two problems:
@@ -25,46 +25,61 @@ Nov 15 and shared by every earlier checkpoint:
    treadmill set) face +90° in OpenSim ground and the other labs ~0°, so the heading worked as a lab label: the same
    optimizer export rotated about the vertical got right-stance F_medial means from 1.5 to 2.7 BW.
 
-For the gait optimizer, use the three **heading-free** checkpoints. Same network, inputs and call as the plain ones;
-the module rotates each sample about the vertical so its centre-frame pelvis faces +x (*Heading* below), so the output
-is the same whichever way the robot walks:
+The Nov 15 heading-free checkpoints (`knee_hd_s{1,2,3}.pt`) fixed the heading: the module rotates each sample about the
+vertical so its centre-frame pelvis faces +x (*Heading* below), so the output is the same whichever way the robot
+walks. Their labels had a fourth problem, found in December:
+
+4. **Late stance.** OpenSim's static optimization often stops short of its optimum without reporting a failure (stored
+   cost above 1.1× the exact optimum on 9–44 % of frames, depending on the lab). In late stance this shows up as a
+   saturated gastrocnemius, which the label-quality filter rejects: it kept only 18–32 % of the time at 50–90 % of
+   stance (50–79 % at 10–40 %), and the late-stance labels it did keep were off as well (on the test subject by
+   0.69 BW on average at 70–80 % of stance). `knee_hd` learned push-off mostly from its low-load frames.
+
+For the gait optimizer, use the three **exact-label** checkpoints. They are the heading-free models retrained on labels
+whose static optimization is solved exactly (the same problem: minimum sum of squared activations at OpenSim's own
+joint moments; `analysis/thesis/so_exact_batch.py`), with the same filter, which now keeps 59–85 % of the time at
+50–90 % of stance (both figures: trials without a fixed centre of pressure). Same network, inputs, heading removal,
+sign and call as `knee_hd`; only the files change:
 
 | File (as sent) | Same file in `models/runs/mlp/` | Best epoch | Val loss |
 |---|---|---|---|
-| `knee_hd_s1.pt` | `best_model_mlp_walking_qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_sojrqc_hd_e100_s1.pt` | 11 | 0.179 |
-| `knee_hd_s2.pt` | `…_sojrqc_hd_e100_s2.pt` | 15 | 0.204 |
-| `knee_hd_s3.pt` | `…_sojrqc_hd_e100_s3.pt` | 49 | 0.197 |
+| `knee_ex_hd_s1.pt` | `best_model_mlp_walking_qinst_notrans_pelvisrel_winpos_contact_fpopt_w20_t100_exqc_hd_e100_s1.pt` | 12 | 0.071 |
+| `knee_ex_hd_s2.pt` | `…_exqc_hd_e100_s2.pt` | 20 | 0.080 |
+| `knee_ex_hd_s3.pt` | `…_exqc_hd_e100_s3.pt` | 19 | 0.081 |
 
-s1, s2 and s3 are three training runs of the same model: identical data, split and settings, different random
-starting weights and batch order (`--init-seed 1/2/3`). They spread more than the plain ones (right-stance means up to
-~0.6 BW apart on the optimizer exports), so **average the three** (below) rather than picking one.
+The validation losses are on other labels than `knee_hd`'s (0.179 / 0.204 / 0.197) and cannot be compared with them.
+s1, s2 and s3 are three training runs of the same model: identical data, split and settings (the same people and
+trials as the `knee_hd` run with the same number), different random starting weights and batch order
+(`--init-seed 1/2/3`). They agree far more closely than `knee_hd`'s (right-stance means within ~0.25 BW of each other on
+the optimizer exports, against up to ~0.7 BW), but still **average the three** (below) rather than picking one.
 
-| | `…_fpopt_w20_fmW0p5_e100.pt` (old) | `knee_hd_s{1,2,3}.pt` |
-|---|---|---|
-| Labels | JointReaction without muscle forces | JointReaction with the static-optimization muscle forces |
-| Training frames | all | only frames passing a label-quality filter (23 %; drops trials with a fixed centre of pressure and frames where the muscle solver failed) |
-| Loss | per-output squared error + F_medial term with +mx | per-output squared error only (no F_medial term, so no sign in training) |
-| Sign used by `f_medial` | +mx (stored nowhere; module default) | −mx, stored in the checkpoint (`m.mx_medial_sign = -1`) |
-| Input timing | positions up to 0.3 s out of sync with the labels; window 80–200 ms depending on the lab | exact, 100 Hz, every window 200 ms |
-| Heading | inputs depend on the lab frame | removed per sample inside the module (`m.heading_norm = True`) |
-| Network, inputs, foot point, contact flags | 235 channels, 3×128 MLP, optimizer foot point, no pelvis translation | **same** |
+| | `…_fpopt_w20_fmW0p5_e100.pt` (old) | `knee_hd_s{1,2,3}.pt` | `knee_ex_hd_s{1,2,3}.pt` |
+|---|---|---|---|
+| Labels | JointReaction without muscle forces | JointReaction with OpenSim's static-optimization muscle forces | JointReaction with the static optimization solved exactly |
+| Training frames | all | only frames passing a label-quality filter (23 %; drops trials with a fixed centre of pressure and frames where the muscle solver failed) | the same filter on the exact labels (33 %; late stance now mostly kept) |
+| Loss | per-output squared error + F_medial term with +mx | per-output squared error only (no F_medial term, so no sign in training) | same |
+| Sign used by `f_medial` | +mx (stored nowhere; module default) | −mx, stored in the checkpoint (`m.mx_medial_sign = -1`) | same |
+| Input timing | positions up to 0.3 s out of sync with the labels; window 80–200 ms depending on the lab | exact, 100 Hz, every window 200 ms | same |
+| Heading | inputs depend on the lab frame | removed per sample inside the module (`m.heading_norm = True`) | same |
+| Network, inputs, foot point, contact flags | 235 channels, 3×128 MLP, optimizer foot point, no pelvis translation | **same** | **same** |
 
 Why the plain per-output loss: on the muscle-force labels it was compared with three variants of the F_medial loss term
 (+mx, −mx, sign-free; 3 runs each, all scored with −mx, before the heading fix). It had the lowest held-out errors
 (stance F_medial 0.37 BW, compression 0.49 BW, against 0.44 / 0.64 for the −mx term), no unstable runs, and the only
 above-chance score on the implants' gait modifications (6–7 of 10). `results/thesis/sign_ablation/fig_loss_variants.png`
-has the comparison. The heading-free models use the same loss.
+has the comparison. The heading-free and exact-label models use the same loss.
 
 ### What changes in your code
 
 1. **Load the new file. Nothing else in the call changes:** the same 16 joint angles, COM and foot windows at the
    optimizer's foot point, contact flags, mass and height, 20 frames at 100 Hz.
    ```python
-   m = JCFPostureSurrogate("knee_hd_s1.pt")
+   m = JCFPostureSurrogate("knee_ex_hd_s1.pt")
    m.mx_medial_sign   # -1.0: out["f_medial"] already uses the medial moment
    m.heading_norm     # True: the module removes the heading (step 5)
    ```
-   The Nov 15 `inference_posture_surrogate.py` is needed: older versions reject these files.
+   The Dec 2026 `inference_posture_surrogate.py` is needed: older versions reject these files (it still loads every
+   earlier checkpoint, `knee_hd` included).
 2. **Do not compute F_medial with a hard-coded `+mx`.** Use `out["f_medial"]`, or `m.mx_medial_sign` in your own
    formula: `f_medial = 0.5*|fy| + m.mx_medial_sign * mx * H / d`. For the right knee that is `0.5*|fy| - mx*H/d`.
    In stance `fy` is negative, so `-fy` equals `|fy|` there and has no kink at zero (better for Ipopt).
@@ -86,7 +101,7 @@ has the comparison. The heading-free models use the same loss.
 6. **Average the three runs.** All three take the same raw inputs (each normalises them with its own stored
    statistics), so build the inputs once:
    ```python
-   paths = [f"knee_hd_s{k}.pt" for k in (1, 2, 3)]
+   paths = [f"knee_ex_hd_s{k}.pt" for k in (1, 2, 3)]
    ms = [JCFPostureSurrogate(p) for p in paths]
    outs = [mm.predict_windowed(q16, com_w, rfoot_w, lfoot_w, mass_kg=75, height_m=1.70,
                                r_contact_window=rc_w, l_contact_window=lc_w) for mm in ms]
@@ -96,29 +111,42 @@ has the comparison. The heading-free models use the same loss.
    ```
    For gradients, sum the three networks' outputs inside your autodiff graph (*Getting gradients*).
 7. **Use a relative limit, not 1.4 BW.** These models are on a different scale from the old ones: on the Sep 23,
-   Nov 14 and Nov 15 exports they average 2.0–2.4 BW over right single stance (peaks about 2.4–2.8 BW), close to
-   OpenSim with exact static optimization (1.9–2.6 BW), and exceed 1.4 BW in nearly every single-stance frame. Limit,
-   for example, the stance peak to a chosen percentage of the reference's own peak (sweep −10/20/30 %).
+   Nov 14 and Nov 15 exports they average 1.6–1.7 BW over right single stance (peaks 1.8–1.9 BW; `knee_hd` 2.0–2.4 BW),
+   below OpenSim with exact static optimization (1.9–2.6 BW), and exceed 1.4 BW in 91–100 % of single-stance frames.
+   Limit, for example, the stance peak to a chosen percentage of the reference's own peak (sweep −10/20/30 %).
 8. **Check your integration** on the Sep 23 export (*Validation*): you should get the numbers in the table there.
 
 ### What they can and cannot do
 
+`knee_ex_hd` (three-run average), with `knee_hd` on the same frames in brackets:
+
 | | Result |
 |---|---|
-| Held-out people (one per lab, never trained on), against their OpenSim labels | stance F_medial r 0.82, mean error 0.38 BW; compression r 0.85, error 0.46 BW. Labs not in training: Han 0.42, Fregly 0.47 BW (plain: 0.80, 0.69) |
-| Real knees (Knee Grand Challenge implants), medial force | r 0.56–0.71 within stance (three-run average; OpenSim with muscle forces 0.45–0.64, plain models 0.16–0.36), mean error 0.45–0.67 BW; push-off still 1.3–2.3× the measured force (plain: 1.9–3.1×); first peak about right on SC, too high on JW and DM |
-| Gait modifications on the implants (trunk sway, poles, medial thrust; does the predicted change follow the measured one?) | 6–8 of 10 directions right, r +0.53 to +0.57. The knee adduction moment (KAM) from the ground force gets 7 of 10 (r +0.51 to +0.66), OpenSim with muscle forces 10 of 10 |
-| Optimizer exports | right-stance means 2.0–2.4 BW on Sep 23, Nov 14 and Nov 15, close to OpenSim with exact SO; misses the rise at the end of stance on the near-locked-knee exports (peaks ~2.5 BW where OpenSim reaches 4–4.9) |
+| Held-out people (one per lab, never trained on), against the exact-SO labels | stance F_medial r 0.91, mean error 0.28 BW; compression r 0.91, error 0.40 BW. On the Moore subject (92 % of the frames): 0.27 BW, r 0.92 (0.33, r 0.88). Late stance (55–95 %) 0.22 BW (0.38), better in 134 of 140 trials; early stance (5–45 %) 0.33 BW (0.30), slightly worse. Labs not in training: Han 0.34 (0.41), Fregly 0.42 BW (0.36) |
+| Real knees (Knee Grand Challenge implants), medial force | r 0.53–0.71 within stance (0.56–0.71), mean error 0.38–0.66 BW (0.45–0.67); push-off still 1.3–1.9× the measured force (1.3–2.3×). Closer to the implants at 55–70 % of stance, further above them at 70–95 % (JW + SC error 0.65 vs 0.51 BW): it learned the push-off peak that OpenSim predicts and the implants do not show. The exact-SO labels themselves track the implants better than OpenSim's own solution (JW r 0.91 vs 0.64, SC 0.84 vs 0.56) |
+| Gait modifications on the implants (trunk sway, poles, medial thrust; does the predicted change follow the measured one?) | 7–9 of 10 directions right, r +0.75 to +0.82 (6–8, +0.53 to +0.57). The knee adduction moment (KAM) from the ground force gets 7 of 10 (r +0.51 to +0.66), OpenSim with exact static optimization 7 of 10, with OpenSim's own solution 10 of 10 |
+| Optimizer exports, against OpenSim with exact static optimization | right-stance means 1.6–1.7 BW (2.0–2.4). No false load in swing and standing (error 0.28 BW, against 0.92) and closer early in contact (0.25 vs 0.42 BW), but flat at ~1.7 BW late in contact, where OpenSim rises to 2.6–3.1 BW on average (single frames 3.7–6.1 BW) on the near-locked-knee exports: late-contact error 0.86 BW (0.67) |
 
-So they track the shape of the measured medial force over stance better than OpenSim does, but still respond weakly
-to posture changes, which is what an antalgic optimization exploits. Use them to drive the optimizer; report the knee
-load of the final gaits from OpenSim with exact static optimization (`tools/score_export.py`, below), relative to the
-reference gait. Constraining the KAM (computed from the optimizer's own foot wrench, `tools/kam_trajectory_csv.py`)
-remains the better-validated choice for the direction of a modification.
+So on real gait, on the implants and on the gait-modification directions they are at least as good as `knee_hd`, and
+they no longer read load outside stance on the exports. Two limits remain:
+
+- **Locked knees late in contact.** On the near-locked-knee exports they read a flat ~1.7 BW. OpenSim's rise there comes
+  from the gastrocnemius holding a straight knee that the musculoskeletal model has no passive extension stop for
+  (*Locked knee and foot torque* below), and whole stances with a locked knee are not in the training data. Treat the
+  late-contact numbers of both the surrogate and OpenSim with caution on such gaits.
+- **Run spread is no longer an out-of-distribution warning.** The three runs agree even on those postures (median spread
+  0.10 BW on the exports, against 0.28 BW for `knee_hd`), so their disagreement does not flag inputs outside the
+  training data. Check the inputs instead (joint angles inside the ranges of walking data).
+
+Use them to drive the optimizer; report the knee load of the final gaits from OpenSim with exact static optimization
+(`tools/score_export.py`, below), relative to the reference gait. The KAM (computed from the optimizer's own foot
+wrench, `tools/kam_trajectory_csv.py`) stays a useful cross-check for the direction of a modification: the exact-label
+runs now match or beat it on the implants' 10 directions, but those come from three people.
+Numbers and sources: `results/thesis/exact_retrain/README.md`.
 
 **Locked knee and foot torque.** In the Sep 23 and Nov 14 exports the stance knee stays at 0° flexion, in Nov 15 at
-about 5° (training walking data: smallest single-stance flexion median 9°, middle half 6–13°). The models never saw a
-loaded, fully straight knee, and with no ligaments in the model OpenSim holds the hyperextension with the
+about 5° (training walking data: smallest single-stance flexion median 9°, middle half 6–13°). The models saw a loaded,
+fully straight knee only on rare single frames, and with no ligaments in the model OpenSim holds the hyperextension with the
 gastrocnemius at full activation. The larger problem is the foot torque: the exports apply the foot force at a fixed
 point and shift the effective centre of pressure with the torque about the medio-lateral axis, and on Nov 15 that
 point runs from 6–12 cm behind the heel to ~4 cm past the toes during single stance. That gives knee moments about
@@ -128,7 +156,8 @@ from mid-foot to the forefoot during single stance, makes both the surrogate and
 **OpenSim labels and scores for optimizer trajectories:** `pipeline/label_trajectory_csv.py` (pelvis conversion,
 JointReaction with the muscle forces, −mx in `labels.csv`). Since Nov 15 it re-solves static optimization exactly
 (`analysis/thesis/so_exact.py`): OpenSim's own solver stops short of its optimum on most frames of the exports without
-reporting a failure, which shows up as fake muscle co-activation and an inflated knee load. One command labels an
+reporting a failure, which shows up as fake muscle co-activation and an inflated knee load. Since Dec 2026 the training
+labels of `knee_ex_hd` come from the same exact solve (`analysis/thesis/so_exact_batch.py`). One command labels an
 export, runs the surrogates and writes a per-stance score table and plot (~5 min):
 `python -I tools/score_export.py --csv <export>.csv --name "<name>" --folder jcf/external/<folder>`. It needs physically
 plausible foot wrenches (no pulling, centre of pressure inside the foot, gradual weight transfer).
@@ -137,8 +166,9 @@ plausible foot wrenches (no pulling, centre of pressure inside the foot, gradual
 
 | File | Purpose |
 |---|---|
-| `inference_posture_surrogate.py` | Self-contained module: model class, feature construction, `JCFPostureSurrogate`, `urdf_pelvis_to_opensim`, `remove_heading` / `remove_heading_torch`. The Nov 15 2026 version is needed for the heading-free checkpoints |
-| `knee_hd_s{1,2,3}.pt` (= `…_fpopt_w20_t100_sojrqc_hd_e100_s{1,2,3}.pt`) | **For the gait optimizer** (see *Start here*). ~320 KB each, sent directly. Not on Hugging Face yet |
+| `inference_posture_surrogate.py` | Self-contained module: model class, feature construction, `JCFPostureSurrogate`, `urdf_pelvis_to_opensim`, `remove_heading` / `remove_heading_torch`. The Dec 2026 version is needed for the exact-label checkpoints (Nov 15 2026 or later for `knee_hd`) |
+| `knee_ex_hd_s{1,2,3}.pt` (= `…_fpopt_w20_t100_exqc_hd_e100_s{1,2,3}.pt`) | **For the gait optimizer** (see *Start here*). ~320 KB each, sent directly. Not on Hugging Face yet |
+| `knee_hd_s{1,2,3}.pt` (= `…_fpopt_w20_t100_sojrqc_hd_e100_s{1,2,3}.pt`) | Nov 15 heading-free checkpoints on OpenSim's own static-optimization solution (late stance under-represented, *Start here* problem 4). Superseded by `knee_ex_hd`; same call, keep for comparison |
 | `knee_nomus_hd_s{1,2,3}.pt` (= `…_fpopt_w20_t100_jrqc_hd_e100_s{1,2,3}.pt`) | Same as `knee_hd` (inputs, frames, seeds, heading removal, −mx) but trained on the JointReaction labels **without** muscle forces, the label kind of every model before Nov 2026. Reads ~3× below the implants' medial force, tracks it worse (r 0.40–0.78) and does not learn the moment (r 0.04 against its own labels). Only for continuity with the ISRR-era scale |
 | `…_fpopt_w20_t100_sojrqc_e100_s{1,2,3}.pt` | Nov 14 plain checkpoints: corrected labels and sign, but heading-dependent inputs. Superseded |
 | `infer_trajectory_csv.py` | Runs a checkpoint on an exported trajectory CSV (*Validation*); converts the pelvis angles since Nov 2026 |
@@ -262,7 +292,8 @@ pelvis faces +x; `predict_windowed` does it, so callers pass OpenSim ground axes
 
 It is not the identity for an export walking along +x: the pelvis heading swings a few degrees every step and is
 removed per frame. `remove_heading` (NumPy) and `remove_heading_torch` (autodiff) in `inference_posture_surrogate.py`
-implement it; training applies the same function (`train_mlp.py`, the `*_sojrqc_hd` input sets).
+implement it; training applies the same function (`train_mlp.py`, the `*_sojrqc_hd`, `*_jrqc_hd` and `*_exqc_hd` input
+sets).
 
 ### Foot point
 
@@ -311,7 +342,7 @@ which is what lets the model place the push-off medial spike.
 import numpy as np
 from inference_posture_surrogate import JCFPostureSurrogate
 
-m = JCFPostureSurrogate("knee_hd_s1.pt")
+m = JCFPostureSurrogate("knee_ex_hd_s1.pt")
 # m.include_contact -> True, m.n_features -> 235 (no pelvis translation), m.mx_medial_sign -> -1, m.heading_norm -> True
 
 out = m.predict_windowed(
@@ -477,13 +508,15 @@ the checkpoint, `m.mx_medial_sign`:
 - checkpoints from before Nov 2026 (every row of the table above) store none and keep **+1**, so their `f_medial` is
   exactly what it was (William's optimizer results stay reproducible), but it reads the lateral moment term;
 - `*_sojrqc` checkpoints (`qinst_notrans_pelvisrel_winpos_contact[_fpopt]_w20_t100_sojrqc`, trained on QC-passing
-  SO+JR labels) store **−1**: their F_medial loss and `f_medial` use the physical medial moment.
+  SO+JR labels) store **−1**: their F_medial loss and `f_medial` use the physical medial moment. So do the heading-free
+  `*_sojrqc_hd` (`knee_hd`), `*_jrqc_hd` (`knee_nomus_hd`) and exact-label `*_exqc_hd` (`knee_ex_hd`) checkpoints.
 
 `tools/evaluate_fmedial.py` scores labels and raw outputs with one convention for every checkpoint
 (`--mx-convention physical`, the default; `pipeline` reproduces the pre-Nov-2026 numbers).
 
-`f_medial` is **signed**. With the heading-free checkpoints it stays positive in practice: the three-run average never
-went below +0.18 BW on the Grand Challenge frames or +0.85 BW on the Sep 23 trajectory, so `|f_medial|` and
+`f_medial` is **signed**. With the heading-free and exact-label checkpoints it stays positive in practice: the three-run
+average never went below +0.18 BW on the Grand Challenge frames (both) or, on the Sep 23 trajectory, +0.30 BW
+(`knee_ex_hd`) and +0.85 BW (`knee_hd`), so `|f_medial|` and
 `max(f_medial, 0)` give the same constraint. With the old checkpoints and `+mx` it goes negative at push-off; a
 constraint on `|f_medial|` then fires on that event too.
 
@@ -494,7 +527,7 @@ q reordering, pelvis-angle conversion, contact flags from foot wrenches, windowi
 
 ```bash
 python infer_trajectory_csv.py --csv my_trajectory.csv --mass 75 --height 1.7 \
-    --ckpt knee_hd_s1.pt \
+    --ckpt knee_ex_hd_s1.pt \
     --out-csv s1.csv
 ```
 
@@ -502,19 +535,21 @@ python infer_trajectory_csv.py --csv my_trajectory.csv --mass 75 --height 1.7 \
 `fy`, `mx`, `mx_medial`, `f_medial`; run it once per checkpoint and average `fy` and `mx` for the three-run value.
 
 **Integration check on the Sep 23 export** (`robot_q_log.csv`, 75 kg, 1.70 m). F_medial over right single stance
-(stance 1: 1.98–2.77 s, stance 2: 4.19–4.83 s), BW, for the heading-free checkpoints `knee_hd_s{1,2,3}.pt` through this
-script:
+(stance 1: 1.98–2.77 s, stance 2: 4.19–4.83 s), BW, for the exact-label checkpoints `knee_ex_hd_s{1,2,3}.pt` through
+this script:
 
 | Checkpoint | Stance 1 mean / peak | Stance 2 mean / peak |
 |---|---|---|
-| s1 | 2.58 / 3.03 | 2.77 / 3.12 |
-| s2 | 2.18 / 2.35 | 2.31 / 2.47 |
-| s3 | 2.03 / 2.53 | 2.16 / 2.76 |
-| average of the three (`fy`, `mx` averaged) | 2.27 / 2.62 | 2.41 / 2.78 |
+| s1 | 1.53 / 1.63 | 1.52 / 1.70 |
+| s2 | 1.74 / 1.96 | 1.72 / 1.98 |
+| s3 | 1.70 / 1.78 | 1.67 / 1.82 |
+| average of the three (`fy`, `mx` averaged) | 1.66 / 1.79 | 1.64 / 1.82 |
 
 The result must not change if you rotate the whole export about the vertical (`analysis/thesis/fig_heading_invariance.py`
-does this for six headings). For reference, the plain `…_sojrqc_e100_s{1,2,3}.pt` average 2.51 / 3.17 and 2.66 / 3.15,
-the earlier `…_sojrqc_fmW0p5_e100_s{1,2,3}.pt` 2.22 / 2.69 and 2.32 / 2.67.
+does this for six headings). For reference, the heading-free `knee_hd_s{1,2,3}.pt` average 2.27 / 2.62 and 2.41 / 2.78
+(runs: 2.58 / 3.03, 2.18 / 2.35, 2.03 / 2.53 and 2.77 / 3.12, 2.31 / 2.47, 2.16 / 2.76), the plain
+`…_sojrqc_e100_s{1,2,3}.pt` 2.51 / 3.17 and 2.66 / 3.15, the earlier `…_sojrqc_fmW0p5_e100_s{1,2,3}.pt` 2.22 / 2.69 and
+2.32 / 2.67.
 
 If your own pipeline gives different numbers on the same export, the usual causes are copied pelvis angles, the
 calcn origin instead of the optimizer's foot point, positions not rotated to OpenSim axes, or `+mx`.
